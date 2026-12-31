@@ -16,7 +16,9 @@
 
 ### 功能说明
 
-当两条用户消息的时间间隔超过 **1 小时**（3600 秒）时，自动在新消息前注入一条 `<time_reminder>` 标签，告诉 AI 当前时间和距离上条消息过了多久。
+在每条用户消息之前注入一条 `<time_reminder>` 标签，告诉 AI 当前时间、星期和距离上条消息过了多久。
+
+> **原版差异**：原版 RikkaHub 是两条消息间隔超过 1 小时（3600 秒）才注入。那样如果每隔 40 分钟发一条消息，永远触发不了，隔几个小时 AI 也不知道过了多久。我们的做法是把 1 小时阈值去掉，改成每条用户消息都注入。想保留原版行为，把阈值常量 `TIME_GAP_THRESHOLD_SECONDS` 和 `applyTimeReminder` 里那行 `if (gapSeconds > TIME_GAP_THRESHOLD_SECONDS)` 加回来即可。
 
 ### 完整代码实现
 
@@ -34,12 +36,10 @@ import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.time.toJavaInstant
 
-private const val TIME_GAP_THRESHOLD_SECONDS = 3600L // 1 小时
-
 /**
  * 时间提醒注入转换器
  *
- * 在时间间隔较大的消息之前自动注入 <time_reminder>，帮助 AI 了解对话的时间间隔
+ * 在每条用户消息之前自动注入 <time_reminder>，显示当前时间和距上条消息的间隔
  */
 object TimeReminderTransformer : InputMessageTransformer {
     override suspend fun transform(
@@ -67,10 +67,7 @@ internal fun applyTimeReminder(messages: List<UIMessage>): List<UIMessage> {
                 val previous = messages[i - 1]
                 val prevInstant = previous.createdAt.toInstant(tz)
                 val gapSeconds = (currInstant - prevInstant).inWholeSeconds
-
-                if (gapSeconds > TIME_GAP_THRESHOLD_SECONDS) {
-                    result.add(buildTimeReminderMessage(gapSeconds, currInstant))
-                }
+                result.add(buildTimeReminderMessage(gapSeconds, currInstant))
             }
         }
         result.add(current)
@@ -104,13 +101,14 @@ private fun formatGap(seconds: Long): String {
 
 ### 关键点说明
 
-1. **阈值配置**：`TIME_GAP_THRESHOLD_SECONDS = 3600L`（1 小时），可以根据需求调整
+1. **阈值**：原版用 `TIME_GAP_THRESHOLD_SECONDS = 3600L`（1 小时）做门槛，只在间隔超过时注入；本实现去掉了这个门槛，每条用户消息前都注入（想省 token 可以自己加回阈值）
 2. **注入位置**：在新用户消息之前注入，标记为 `isSynthetic = true`（表示是系统生成的消息，不是用户真实输入）
 3. **时间格式**：显示星期、完整时间戳、距离上条消息的间隔
 4. **间隔显示规则**：
    - 小于 1 小时：显示分钟（X min）
    - 1 小时到 24 小时：显示小时（X h）
    - 超过 24 小时：显示天数（X d）
+5. **不想改代码的替代**：RikkaHub 的「聊天内容模板」（助手 → 提示词 → 聊天内容模板）可以用 `{{ time }}` / `{{ date }}` 给每条消息加时间，见思路版「时间注入的替代方案」
 
 ### 示例输出
 
@@ -658,7 +656,7 @@ object MemoInjectionTransformer : InputMessageTransformer {
 
 1. **过期备忘自动归档**：在 `list` 操作前先调用 `autoArchiveExpired()`，减少无效数据
 2. **注入内容控制**：规则较多时考虑分组或只注入相关类别
-3. **时间提醒阈值**：1 小时是经过测试的平衡点，太短会频繁注入浪费 token，太长会错过时间感知
+3. **时间提醒阈值**：原版 1 小时的阈值意味着间隔不超过 1 小时的消息永远看不到时间；本实现直接去掉阈值每条都注入，用 token 换时间感知（每条只多一行）
 
 ### 数据一致性
 
@@ -671,7 +669,7 @@ object MemoInjectionTransformer : InputMessageTransformer {
 这套方案涉及多种注入（规则常驻、备忘提醒、时间标签），理论上会增加 token 消耗。**笔者实际使用时的消耗量并不算多**，因为：
 - 每天内容较少
 - 有备忘过期机制自动归档
-- 时间提醒只在间隔超过 1 小时时才注入
+- 时间提醒每条用户消息前只多一行，量很小
 
 **如果想要进一步节省 token**，可以考虑：
 - **优化缓存策略**：规则这种不常变的内容可以利用提示词缓存（如果平台支持）
